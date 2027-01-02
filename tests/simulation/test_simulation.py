@@ -93,6 +93,7 @@ class AdminTest(unittest.TestCase):
             admin.os.environ["SEDNA_INSTALL_URL"] = url + "/install"
             with self.assertLogs(admin.LOGGER, level="WARNING") as logs:
                 self.assertEqual(admin._fetch_installer(), b"#!/bin/bash\n")
+            self.assertIn("retry", logs.output[0])
             self.assertIn("503", logs.output[0])
             with mock.patch.object(admin.LOGGER, "warning") as warning:
                 self.assertEqual(admin._fetch_installer(), b"#!/bin/bash\n")
@@ -107,6 +108,22 @@ class AdminTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "curl"):
                 admin._fetch_installer()
 
+    def test_job_logs_failed_cleanup_after_normal_run(self):
+        with mock.patch.object(BenchmarkingJob, "_parse_config"):
+            job = BenchmarkingJob({})
+        job.simulation = Simulation({"cluster_name": "c"})
+        job.test_env = mock.Mock()
+        job.testcase_controller = mock.Mock()
+        job.testcase_controller.run_testcases.return_value = ([], {})
+        with mock.patch.object(admin, "check_host_enviroment"), \
+                mock.patch.object(admin, "_fetch_installer", side_effect=[b"script"]), \
+                mock.patch.object(admin, "_run", side_effect=[mock.Mock(returncode=0),
+                                                             mock.Mock(returncode=7)]), \
+                self.assertLogs(admin.LOGGER, level="ERROR") as logs:
+            job.run()
+        self.assertEqual(len(logs.output), 1)
+        self.assertIn("cleanup failed with status 7", logs.output[0])
+
     def test_job_reuses_installer_when_preparation_fails(self):
         with mock.patch.object(BenchmarkingJob, "_parse_config"):
             job = BenchmarkingJob({})
@@ -115,9 +132,12 @@ class AdminTest(unittest.TestCase):
         job.test_env.prepare.side_effect = RuntimeError("prepare failed")
         with mock.patch.object(admin, "check_host_enviroment"), \
                 mock.patch.object(admin, "_fetch_installer", side_effect=[b"script"]), \
-                mock.patch.object(admin, "_run", return_value=mock.Mock(returncode=0)) as run:
+                mock.patch.object(admin, "_run", side_effect=[mock.Mock(returncode=0),
+                                                             mock.Mock(returncode=3)]) as run, \
+                self.assertLogs(admin.LOGGER, level="ERROR") as logs:
             with self.assertRaisesRegex(RuntimeError, "prepare failed"):
                 job.run()
+        self.assertIn("cleanup failed with status 3", logs.output[0])
         self.assertEqual(run.call_args.args[0], ["bash", "-s", "--", "clean"])
         self.assertEqual(run.call_args.kwargs["input"], b"script")
 
